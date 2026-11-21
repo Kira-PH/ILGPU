@@ -351,6 +351,21 @@ abstract class LauncherEmitter
         "(long)int.MaxValue * _ilgpuc_groupSize";
 
     /// <summary>
+    /// Emits the statement that resolves the launch configuration of the given
+    /// loaded kernel. Implicitly grouped launches use a group size chosen for the
+    /// accelerator, which the runtime reduces to the maximum of the kernel.
+    /// </summary>
+    protected static void EmitPrepareKernelLaunch(
+        LauncherEmissionContext ctx,
+        string kernel)
+    {
+        var prepare = ctx.Launch.IsImplicit
+            ? "PrepareImplicitKernelLaunch"
+            : "PrepareKernelLaunch";
+        ctx.WriteLine($"var launchConfig = stream.{prepare}({kernel}, config);");
+    }
+
+    /// <summary>
     /// Emits a small block of C# that derives explicit 3-D grid and block
     /// dimensions (<c>_ilgpuc_gX/Y/Z</c> / <c>_ilgpuc_bX/Y/Z</c>). Grouped
     /// launches use the user's <c>KernelConfig</c> as is. Implicitly grouped
@@ -363,7 +378,11 @@ abstract class LauncherEmitter
     /// than <see cref="MaxImplicitThreadCount"/> threads throw an
     /// <see cref="ArgumentOutOfRangeException"/>.
     /// </summary>
-    protected void EmitLaunchDimensions(LauncherEmissionContext ctx)
+    /// <param name="ctx">The emission context.</param>
+    /// <param name="kernel">The variable of the loaded kernel.</param>
+    protected void EmitLaunchDimensions(
+        LauncherEmissionContext ctx,
+        string kernel)
     {
         ctx.WriteLine(
             "int _ilgpuc_groupSize = launchConfig.GroupSize > 0 " +
@@ -392,8 +411,7 @@ abstract class LauncherEmitter
         // A single block of exactly the extent when it fits, otherwise
         // auto-sized blocks rounded up to cover the extent.
         ctx.WriteLine(
-            "int _ilgpuc_maxBlock = " +
-            "stream.Accelerator?.MaxNumThreadsPerGroup ?? " +
+            $"int _ilgpuc_maxBlock = {kernel}.MaxNumThreadsPerGroup ?? " +
             "_ilgpuc_groupSize;");
         ctx.WriteLine(
             "_ilgpuc_bX = _ilgpuc_extent <= _ilgpuc_maxBlock " +

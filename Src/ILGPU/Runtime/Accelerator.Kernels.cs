@@ -81,11 +81,15 @@ partial class Accelerator
     public Kernel LoadCompiledKernel(CompiledKernel compiledKernel)
     {
         var kernel = LoadKernel(compiledKernel);
-        int autoGroupSize = EstimateGroupSize(
-            kernel,
-            0,
-            kernel.MaxNumThreadsPerGroup ?? 0,
-            out int _);
+
+        // The kernel may run fewer threads per group than the device, and its
+        // shared memory may be sized for fewer threads
+        int maxGroupSize = GetKernelMaxNumThreadsPerGroup(kernel);
+        if (compiledKernel.MaxNumThreadsPerGroup is int compiledMaxGroupSize)
+            maxGroupSize = Math.Min(maxGroupSize, compiledMaxGroupSize);
+        kernel.MaxNumThreadsPerGroup = maxGroupSize;
+
+        int autoGroupSize = EstimateGroupSize(kernel, 0, maxGroupSize, out int _);
         kernel.AutoGroupSize = autoGroupSize;
         compiledKernel.OnKernelLoaded(kernel);
         _kernels.Add(kernel);
@@ -100,6 +104,15 @@ partial class Accelerator
     protected abstract Kernel LoadKernel(CompiledKernel compiledKernel);
 
     /// <summary>
+    /// Returns the maximum number of threads per group of the given loaded kernel
+    /// on this accelerator, which can be less than <see cref="MaxNumThreadsPerGroup"/>.
+    /// </summary>
+    /// <param name="kernel">The loaded kernel.</param>
+    /// <returns>The maximum number of threads per group of the kernel.</returns>
+    protected virtual int GetKernelMaxNumThreadsPerGroup(Kernel kernel) =>
+        MaxNumThreadsPerGroup;
+
+    /// <summary>
     /// Launches the specified kernel by id using the stream and configuration provided.
     /// </summary>
     /// <param name="kernel">The kernel to prepare for launch.</param>
@@ -110,7 +123,7 @@ partial class Accelerator
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// In case the specified group launch dimension is incompatible with the current
-    /// accelerator.
+    /// accelerator or the kernel.
     /// </exception>
     [MethodImpl(
         MethodImplOptions.AggressiveInlining |
@@ -147,19 +160,69 @@ partial class Accelerator
         var launchConfig = kernelConfig.WithAutoGroupSize(kernel.AutoGroupSize);
 
         // Check for compatibility to launch this kernel on the current accelerator
-        if (launchConfig.Dimension.GroupSize > MaxNumThreadsPerGroup)
+        int maxGroupSize = kernel.MaxNumThreadsPerGroup ?? MaxNumThreadsPerGroup;
+        if (launchConfig.Dimension.GroupSize > maxGroupSize)
         {
-            throw new InvalidOperationException(string.Format(
-                CultureInfo.CurrentCulture,
-                RuntimeErrorMessages.InvalidKernelLaunchGroupDimension,
+            throw CreateInvalidGroupSizeException(
+                kernel,
                 launchConfig.Dimension.GroupSize,
-                MaxNumThreadsPerGroup));
+                maxGroupSize);
         }
 
         // Bind accelerator to make sure we have a valid execution context
         Bind();
 
         return launchConfig;
+    }
+
+    /// <summary>
+    /// Creates the exception reporting a group size above the maximum of a kernel.
+    /// </summary>
+    /// <param name="kernel">The kernel to launch.</param>
+    /// <param name="groupSize">The group size of the launch.</param>
+    /// <param name="maxGroupSize">The maximum group size of the kernel.</param>
+    private InvalidOperationException CreateInvalidGroupSizeException(
+        Kernel kernel,
+        int groupSize,
+        int maxGroupSize) =>
+        new(maxGroupSize < MaxNumThreadsPerGroup
+            ? string.Format(
+                CultureInfo.CurrentCulture,
+                RuntimeErrorMessages.InvalidKernelLaunchKernelGroupDimension,
+                groupSize,
+                maxGroupSize,
+                kernel.CompiledKernel.KernelName,
+                MaxNumThreadsPerGroup)
+            : string.Format(
+                CultureInfo.CurrentCulture,
+                RuntimeErrorMessages.InvalidKernelLaunchGroupDimension,
+                groupSize,
+                MaxNumThreadsPerGroup));
+
+    /// <summary>
+    /// Prepares an implicitly grouped kernel launch, whose group size was chosen for
+    /// the accelerator and not by the user. Groups larger than the kernel supports
+    /// are reduced to its maximum number of threads per group, keeping at least the
+    /// number of threads of the given configuration.
+    /// </summary>
+    /// <param name="kernel">The kernel to prepare for launch.</param>
+    /// <param name="kernelConfig">The kernel configuration.</param>
+    [MethodImpl(
+        MethodImplOptions.AggressiveInlining |
+        MethodImplOptions.AggressiveOptimization)]
+    [NotInsideKernel, MustNotBeCalledByClient]
+    public KernelConfig PrepareImplicitKernelLaunch(
+        Kernel kernel,
+        in KernelConfig kernelConfig)
+    {
+        int maxGroupSize = kernel.MaxNumThreadsPerGroup ?? MaxNumThreadsPerGroup;
+        if (kernelConfig.GroupSize <= maxGroupSize)
+            return PrepareKernelLaunch(kernel, kernelConfig);
+
+        long gridSize = XMath.DivRoundUp(kernelConfig.NumThreads, maxGroupSize);
+        return PrepareKernelLaunch(
+            kernel,
+            kernelConfig.WithGridSize(gridSize).WithGroupSize(maxGroupSize));
     }
 
     /// <summary>
