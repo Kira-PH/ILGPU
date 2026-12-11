@@ -1,0 +1,103 @@
+name: Diagnose Metal
+
+# Reproduces the Metal jobs of ci.yml: the test binaries are built on
+# ubuntu-latest like build-test-binaries, and the macOS job runs them with
+# --no-build --no-restore like test-metal-compile and test-metal-execution.
+on:
+  push:
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  build-test-binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            Src/**/*.csproj
+            Tools/**/*.csproj
+
+      - name: Build solution
+        run: dotnet build Src/ILGPU.sln -c Debug
+
+      - name: Upload test binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-test-binaries
+          path: |
+            Bin/Debug/
+            Src/*/obj/
+          if-no-files-found: error
+          retention-days: 1
+
+  diag-metal:
+    needs: build-test-binaries
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Download test binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: diag-test-binaries
+
+      # The same step as in test-metal-compile and test-metal-execution
+      - name: Verify Metal toolchain
+        run: |
+          xcrun --find metal
+          xcrun -sdk macosx metal --version
+
+      # The availability probe of the tests gives each tool 5 seconds, so show how
+      # long the toolchain takes on this runner
+      - name: Time the Metal toolchain probe
+        continue-on-error: true
+        run: |
+          sw_vers
+          for i in 1 2 3; do
+            ( time xcrun --version ) 2>&1 | grep -E "real|xcrun"
+            ( time xcrun -sdk macosx metal --version ) 2>&1 | grep -E "real|metal"
+          done
+
+      - name: Preflight - assert a Metal device is available
+        run: |
+          swift -e '
+            import Metal
+            let devices = MTLCopyAllDevices()
+            if devices.isEmpty {
+              FileHandle.standardError.write(Data(
+                "::error::No Metal device enumerable on this runner\n".utf8))
+              exit(1)
+            }
+            for d in devices { print("Metal device: \(d.name)") }
+          '
+
+      - name: Restore NuGet packages
+        run: dotnet restore Src/ILGPUC.Tests/ILGPUC.Tests.csproj
+
+      - name: Metal StaticTables execution tests
+        continue-on-error: true
+        run: |
+          dotnet test Src/ILGPUC.Tests/ILGPUC.Tests.csproj --no-build --no-restore \
+            --logger "console;verbosity=detailed" \
+            --filter "FullyQualifiedName~Metal_ArrayExecutionTests.StaticTables"
