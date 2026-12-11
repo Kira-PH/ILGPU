@@ -90,6 +90,8 @@ partial class Accelerator
             kernel.MaxNumThreadsPerGroup ?? 0,
             out int _);
         kernel.AutoGroupSize = autoGroupSize;
+        System.Console.Error.WriteLine(
+            $"DIAG load {compiledKernel.KernelName} auto={autoGroupSize}");
         compiledKernel.OnKernelLoaded(kernel);
         _kernels.Add(kernel);
         return kernel;
@@ -119,6 +121,9 @@ partial class Accelerator
     {
         // Adjust kernel launch dimensions and shared memory information
         var launchConfig = kernelConfig.WithAutoGroupSize(kernel.AutoGroupSize);
+        System.Console.Error.WriteLine(
+            $"DIAG prepare {kernel.CompiledKernel.KernelName} in=({kernelConfig.GridSize},{kernelConfig.GroupSize}) " +
+            $"out=({launchConfig.GridSize},{launchConfig.GroupSize}) auto={kernel.AutoGroupSize}");
 
         // Check for compatibility to launch this kernel on the current accelerator
         if (launchConfig.Dimension.GroupSize > MaxNumThreadsPerGroup)
