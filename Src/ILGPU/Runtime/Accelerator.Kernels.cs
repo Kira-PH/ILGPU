@@ -64,6 +64,9 @@ partial class Accelerator
             }
             catch (AcceleratorException exception)
             {
+                System.Console.Error.WriteLine(
+                    $"DIAG skipped kernel '{compiledKernel.KernelName}': " +
+                    exception.ToString());
                 System.Diagnostics.Trace.WriteLine(
                     $"Skipped kernel '{compiledKernel.KernelName}' on " +
                     $"{AcceleratorType}: {exception.Message}");
