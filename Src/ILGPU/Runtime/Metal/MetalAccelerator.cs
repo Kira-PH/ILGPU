@@ -173,16 +173,19 @@ public sealed class MetalAccelerator : Accelerator
         if (kernel is MetalKernel metalKernel &&
             metalKernel.PipelineState != IntPtr.Zero)
         {
-            var pipelineMax = (int)MetalAPI
-                .GetPipelineMaxThreadsPerThreadgroup(metalKernel.PipelineState);
+            var pipelineMax = (int)Math.Min(
+                MetalAPI.GetPipelineMaxThreadsPerThreadgroup(metalKernel.PipelineState),
+                int.MaxValue);
+            Console.Error.WriteLine(
+                $"DIAG pipelineMax {metalKernel.CompiledKernel.KernelName} {pipelineMax}");
             limit = Math.Min(limit, pipelineMax);
         }
 
         if (maxGroupSize > 0)
             limit = Math.Min(limit, maxGroupSize);
 
-        // Round down to a warp size multiple.
+        // Round down to a warp size multiple, unless the limit is smaller.
         int warpSize = WarpSize;
-        return Math.Max(warpSize, (limit / warpSize) * warpSize);
+        return limit < warpSize ? limit : limit / warpSize * warpSize;
     }
 }
